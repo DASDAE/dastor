@@ -1,8 +1,11 @@
 """dastor: an experimental DAS data server built on DASCore."""
 
-__version__ = "0.0.1"
+from importlib.metadata import version as _version
 
 from dastor.client import Client
+
+# Set from the git tag when the package is built (see pyproject.toml).
+__version__ = _version("dastor")
 
 
 def view(source, annotations=None, **kwargs):
