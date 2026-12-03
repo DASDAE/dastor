@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
 
 [project]
@@ -43,8 +43,10 @@ docs = [
     "great-docs>=0.17",
 ]
 
+# The version comes from the latest git tag (vX.Y.Z); between tags it is a
+# dev version counting the commits since.
 [tool.hatch.version]
-path = "src/dastor/__init__.py"
+source = "vcs"
 
 [tool.ruff]
 line-length = 88
@@ -64,6 +66,14 @@ testpaths = ["tests"]
 # The browser tests need Chromium; run them with `pytest -m browser`.
 addopts = "-m 'not browser'"
 markers = ["browser: drives the viewer in a headless Chromium"]
+
+# Reinstall the project when the commit or the tags change, so the installed
+# version follows git.
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { git = { commit = true, tags = true } },
+]
 
 # DASCore's dev branch carries the spool index features dastor builds on.
 [tool.uv.sources]
