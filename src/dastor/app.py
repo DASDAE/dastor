@@ -652,7 +652,8 @@ def create_app(
         distance, and the recordings which join it; `frame` says how the
         positions are drawn, and is given only with a path. `layers` names
         the background drawings and `basemap` the web tiles, if the
-        configuration turns either on.
+        configuration turns either on; `regions` gives the extent of each
+        file of a layer which has one for each region.
         """
         stamp = (catalog.generation, mapview.stamp(settings.spool.path))
         state = _map_paths(stamp)
@@ -681,20 +682,36 @@ def create_app(
             "dark": cfg.basemap_url_dark,
             "attribution": cfg.basemap_attribution,
         }
+        layers = mapview.layers(cfg.layers)
         reply = {
             **shown,
-            "layers": list(mapview.layers(cfg.layers)),
+            "layers": list(layers),
+            "regions": {
+                name: mapview.regions(files)
+                for name, files in layers.items()
+                if "" not in files
+            },
             "basemap": basemap if cfg.basemap_url else None,
         }
         return _json_maybe_gzip(request, reply)
 
     @app.get("/v1/viewer/map/layer/{name}")
-    def map_layer(name: str, who: Who) -> FileResponse:
-        """Return one background layer of the map, as GeoJSON."""
-        path = mapview.layers(settings.map.layers).get(name)
+    def map_layer(request: Request, name: str, who: Who, region: str = "") -> Response:
+        """Return one background layer of the map, or a region of it, as GeoJSON."""
+        path = mapview.layers(settings.map.layers).get(name, {}).get(region)
         if path is None:
             raise HTTPException(404, "no such layer")
-        return FileResponse(path, media_type="application/geo+json")
+        stat = path.stat()
+        kept = {
+            "ETag": f'W/"{stat.st_mtime_ns:x}-{stat.st_size:x}"',
+            "Cache-Control": "private, no-cache",  # kept by the browser, but checked
+            "Vary": "Accept-Encoding",
+        }
+        if request.headers.get("if-none-match") == kept["ETag"]:
+            return Response(status_code=304, headers=kept)
+        reply = _maybe_gzip(request, path.read_bytes(), "application/geo+json")
+        reply.headers.update(kept)
+        return reply
 
     @app.get("/v1/viewer/tile")
     def tile(
@@ -1044,8 +1061,7 @@ def _json_maybe_gzip(request: Request, content) -> Response:
     Return JSON, gzipped for a client which takes it.
 
     The viewer's product listing runs to hundreds of kilobytes, which gzip
-    makes a tenth of; done here rather than by middleware, which would also
-    squeeze the binary data responses.
+    makes a tenth of.
     """
     body = json.dumps(
         jsonable_encoder(content),
@@ -1053,11 +1069,21 @@ def _json_maybe_gzip(request: Request, content) -> Response:
         allow_nan=False,
         separators=(",", ":"),
     ).encode()
+    return _maybe_gzip(request, body, "application/json")
+
+
+def _maybe_gzip(request: Request, body: bytes, media_type: str) -> Response:
+    """
+    Return text, gzipped for a client which takes it.
+
+    Done for the responses which gain by it rather than by middleware, which
+    would also squeeze the binary data responses.
+    """
     headers = {"Vary": "Accept-Encoding"}
     if "gzip" in request.headers.get("accept-encoding", ""):
         body = gzip.compress(body, compresslevel=5)
         headers["Content-Encoding"] = "gzip"
-    return Response(body, media_type="application/json", headers=headers)
+    return Response(body, media_type=media_type, headers=headers)
 
 
 class _Revalidated(StaticFiles):

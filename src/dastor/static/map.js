@@ -12,10 +12,11 @@
     stay: false,      // the next change of recording came from a click on the map: its view is kept
     hover: null,      // {path, d}: the optical distance under the cursor on the map
     wf: null,         // the product distance under the cursor in the data
-    layers: {},       // name -> {on, shapes, credit}
-    basemap: false, imgs: new Map(), drag: null, frame: false,
+    layers: {},       // name -> {on, got}; got: region -> {shapes, credit}, "" for a layer of one file
+    place: null,      // the path whose place decides which region of a layer is drawn
+    basemap: false, zoomed: -Infinity, imgs: new Map(), drag: null, frame: false,
     mean: null,       // the last "data on screen" row means, and what they were made for
-    under: null,      // the background layers as last drawn, and for which view
+    under: {},        // the background layers as last drawn, areas and marks apart, and for which view
   };
   const pane = $("mapPane"), mcv = $("mapCv"), mctx = mcv.getContext("2d"), tip = $("mapTip");
   const CATS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#9a6bdc", "#d6568f", "#5f7d8c", "#8c6d3f"];
@@ -73,6 +74,8 @@
       }
       p.x = x; p.y = y;
       p.placed = p.x.some((v) => v === v);
+      const middle = (vs) => { const on = vs.filter((v) => v === v); return on.length ? (Math.min(...on) + Math.max(...on)) / 2 : NaN; };
+      p.mid = [middle(p.x), middle(p.y)];
       p.brk = new Set(p.breaks || []);
       const ok = p.d.filter((_, i) => p.x[i] === p.x[i]);
       p.reach = ok.length ? [Math.min(...ok), Math.max(...ok)] : null;  // the stretch the inventory places
@@ -228,18 +231,20 @@
     mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
   function soon() { if (!MP.frame && MP.open) { MP.frame = true; requestAnimationFrame(() => { MP.frame = false; drawMap(); }); } }
+  const tileSite = () => [MP.data.basemap.url, MP.data.basemap.dark].filter(Boolean).join(" ");  // what a tick of the web map agrees to
   function drawBasemap(W, H) {
     const b = MP.data.basemap; if (!b || !MP.basemap || !PRJ.geo) return false;
     const url = (!light() && b.dark) || b.url, v = MP.view, dpr = window.devicePixelRatio || 1;
-    const z = clamp(Math.round(Math.log2((v.k * dpr) / 256)), 0, 19), n = 2 ** z, s = v.k / n, now = Date.now();
+    let z = clamp(Math.round(Math.log2((v.k * dpr) / 256)), 0, 19);
+    while (z > 0 && (W / v.k * 2 ** z + 2) * (H / v.k * 2 ** z + 2) > 150) z--;  // a very large pane takes coarser tiles, not more of them
+    const n = 2 ** z, s = v.k / n, now = Date.now();
     const tx0 = Math.floor((v.cx - W / 2 / v.k) * n), tx1 = Math.floor((v.cx + W / 2 / v.k) * n), ty0 = Math.floor((v.cy - H / 2 / v.k) * n), ty1 = Math.floor((v.cy + H / 2 / v.k) * n);
-    if ((tx1 - tx0 + 1) * (ty1 - ty0 + 1) > 150) return true;
     for (let tx = tx0; tx <= tx1; tx++) for (let ty = Math.max(ty0, 0); ty <= Math.min(ty1, n - 1); ty++) {
       const src = url.replace("{s}", "abc"[(((tx + ty) % 3) + 3) % 3]).replace("{z}", z).replace("{x}", ((tx % n) + n) % n).replace("{y}", ty);
       let img = MP.imgs.get(src);
       if (img && img.failed && now - img.failed > 30000) { MP.imgs.delete(src); img = null; }  // a tile which did not come is asked for again later
       if (!img) {
-        img = new Image(); img.referrerPolicy = "no-referrer";  // the tile site learns the tile, not this server's address
+        img = new Image(); img.referrerPolicy = "strict-origin";  // sites such as OpenStreetMap refuse a page which names no origin; the address of the page itself, which can hold a token, is not sent
         img.onload = soon; img.onerror = () => { img.failed = Date.now(); };
         img.src = src; MP.imgs.set(src, img);
         if (MP.imgs.size > 200) MP.imgs.delete(MP.imgs.keys().next().value);
@@ -249,31 +254,76 @@
     if (!light() && !b.dark) { mctx.fillStyle = "rgba(0,0,0,0.5)"; mctx.fillRect(0, 0, W, H); }  // light tiles under a dark page
     return true;
   }
+  // A layer with a file for each region shows the one the fibre on show lies in: of those whose extent holds
+  // the middle of the fibre the smallest, since a wide extent takes in its neighbours' corners. Null: none does.
+  function regionOf(name) {
+    const all = (MP.data.regions || {})[name]; if (!all) return "";
+    const p = MP.place; if (!p || !p.placed) return null;
+    let best = null, least = Infinity;
+    const x = ((p.mid[0] % 1) + 1) % 1, y = p.mid[1];  // a fibre over the antimeridian runs on past the edge of the world
+    for (const [region, [w, s, e, n]] of Object.entries(all)) {
+      const size = (w <= e ? e - w : e - w + 360) * (n - s), across = w <= e ? x >= mx(w) && x <= mx(e) : x >= mx(w) || x <= mx(e);
+      if (across && y >= my(n) && y <= my(s) && size < least) { best = region; least = size; }
+    }
+    return best;
+  }
+  // The layers to draw now, in the order of their boxes: ticked, with a file for this place, and that file loaded.
+  function drawn() {
+    if (!PRJ.geo) return [];
+    return MP.data.layers.filter((name) => MP.layers[name] && MP.layers[name].on).map((name) => [name, MP.layers[name].got[regionOf(name)]]).filter(([, G]) => G && G.shapes);
+  }
   // The background layers change only with the map's view, so they are drawn once for each and kept.
-  function drawLayers(W, H) {
-    const on = Object.entries(MP.layers).filter(([, L]) => L.on && L.shapes); if (!on.length || !PRJ.geo) return;
-    const v = MP.view, dpr = window.devicePixelRatio || 1, key = [v.cx, v.cy, v.k, W, H, dpr, C.dim, ...on.map(([n]) => n)].join(",");
-    if (!MP.under || MP.under.key !== key) {
-      const cvs = (MP.under && MP.under.cvs) || document.createElement("canvas"), c = cvs.getContext("2d");
+  // `kinds` are drawn in their order, whichever layer was ticked first.
+  function drawLayers(W, H, kinds) {
+    const on = drawn().filter(([, L]) => L.shapes.some((sh) => kinds.includes(sh.kind))); if (!on.length) return;
+    const v = MP.view, dpr = window.devicePixelRatio || 1, same = [W, H, dpr, C.dim, ...on.map(([n]) => n + "/" + regionOf(n))].join(","), key = [v.cx, v.cy, v.k, same].join(",");
+    const had = MP.under[kinds[0]];
+    // layers which are slow to draw follow a drag or the wheel as they were, and are drawn anew when it rests
+    const turning = performance.now() - MP.zoomed < 150;
+    if (had && had.key !== key && had.same === same && had.ms > 30 && (turning || (MP.drag && MP.drag.moved))) {
+      const f = v.k / had.k;
+      mctx.drawImage(had.cvs, W / 2 + (had.cx - v.cx) * v.k - (W / 2) * f, H / 2 + (had.cy - v.cy) * v.k - (H / 2) * f, W * f, H * f);
+      if (turning) { clearTimeout(MP.rest); MP.rest = setTimeout(soon, 170); }
+      return;
+    }
+    if (!had || had.key !== key) {
+      const began = performance.now();
+      const cvs = (had && had.cvs) || document.createElement("canvas"), c = cvs.getContext("2d");
       cvs.width = mcv.width; cvs.height = mcv.height; c.setTransform(dpr, 0, 0, dpr, 0, 0);
       const x0 = v.cx - W / 2 / v.k, x1 = v.cx + W / 2 / v.k, y0 = v.cy - H / 2 / v.k, y1 = v.cy + H / 2 / v.k;
-      for (const [, L] of on) for (const sh of L.shapes) {
-        if (sh.box[2] < x0 || sh.box[0] > x1 || sh.box[3] < y0 || sh.box[1] > y1) continue;
-        c.beginPath();
+      const m = 20 / v.k; c.lineCap = c.lineJoin = "round";  // a wide line or a large point reaches past its own position
+      for (const kind of kinds) for (const [, L] of on) for (const sh of L.shapes) {
+        if (sh.kind !== kind || sh.box[2] < x0 - m || sh.box[0] > x1 + m || sh.box[3] < y0 - m || sh.box[1] > y1 + m) continue;
+        c.beginPath(); c.globalAlpha = sh.opacity;
+        if (kind === "point") {
+          const q = sh.rings[0], r = sh.radius;
+          for (let i = 0; i < q.length; i += 2) {
+            if (q[i] < x0 - m || q[i] > x1 + m || q[i + 1] < y0 - m || q[i + 1] > y1 + m) continue;
+            const [px, py] = toPx(q[i], q[i + 1]);
+            if (r <= 2.5 || (L.many && r <= 4)) c.rect(px - r, py - r, 2 * r, 2 * r);  // a small point looks the same as a square, which draws far faster
+            else { c.moveTo(px + r, py); c.arc(px, py, r, 0, 6.2832); }
+          }
+          c.fillStyle = C.dim; c.fillStyle = sh.fill; c.fill();  // a colour the canvas cannot read leaves the one before it
+          if (sh.stroke) { c.strokeStyle = sh.stroke; c.lineWidth = 1.4; c.stroke(); }
+          continue;
+        }
         for (const ring of sh.rings) for (let i = 0; i < ring.length; i += 2) { const [px, py] = toPx(ring[i], ring[i + 1]); if (i) c.lineTo(px, py); else c.moveTo(px, py); }
-        if (sh.poly) { c.globalAlpha = 0.42; c.fillStyle = sh.fill || "#999"; c.fill("evenodd"); c.globalAlpha = 1; }
-        else { c.strokeStyle = sh.stroke || C.dim; c.lineWidth = 1.2; c.stroke(); }
+        if (kind === "area") { c.fillStyle = "#999"; c.fillStyle = sh.fill; c.fill("evenodd"); }
+        else { c.strokeStyle = C.dim; c.strokeStyle = sh.stroke; c.lineWidth = sh.width; c.stroke(); }
       }
-      MP.under = { key, cvs };
+      c.globalAlpha = 1;
+      MP.under[kinds[0]] = { key, same, cvs, cx: v.cx, cy: v.cy, k: v.k, ms: performance.now() - began };
     }
-    mctx.drawImage(MP.under.cvs, 0, 0, W, H);
+    mctx.drawImage(MP.under[kinds[0]].cvs, 0, 0, W, H);
   }
   // Strokes the path between two distances. A colour which changes along it changes where it does:
   // each piece between control points is cut at `edges`, the distances at which a label starts or ends.
+  // One colour is one stroke, so that a band which can be seen through is as dark where pieces meet.
   function strokePath(p, from, to, width, colourAt, edges) {
     mctx.lineWidth = width; mctx.lineCap = "round"; mctx.lineJoin = "round";
     const fn = typeof colourAt === "function"; let run, open = false, e = 0;
-    const end = () => { if (open) mctx.stroke(); open = false; };
+    const end = () => { if (open && fn) mctx.stroke(); open = false; };
+    if (!fn) { mctx.beginPath(); mctx.strokeStyle = colourAt || C.tick; }
     for (let i = 0; i + 1 < p.d.length; i++) {
       const d0 = p.d[i], d1 = p.d[i + 1];
       if (!joined(p, i) || d1 < from || d0 > to || d1 <= d0) { end(); continue; }
@@ -283,41 +333,49 @@
       for (let q = 0; q + 1 < cuts.length; q++) {
         const u = cuts[q], w = cuts[q + 1], c = (fn ? colourAt((u + w) / 2) : colourAt) || C.tick;
         const at = (d) => { const f = (d - d0) / (d1 - d0); return toPx(p.x[i] + f * (p.x[i + 1] - p.x[i]), p.y[i] + f * (p.y[i + 1] - p.y[i])); };
-        if (c !== run || !open || u > d0) { end(); mctx.beginPath(); mctx.strokeStyle = c; const [ax, ay] = at(u); mctx.moveTo(ax, ay); open = true; run = c; }
+        if (c !== run || !open || u > d0) { end(); if (fn) { mctx.beginPath(); mctx.strokeStyle = c; } const [ax, ay] = at(u); mctx.moveTo(ax, ay); open = true; run = c; }
         const [bx, by] = at(w); mctx.lineTo(bx, by);
       }
       if (b < d1) end();
     }
-    end();
+    end(); if (!fn) mctx.stroke();
   }
   function drawMap() {
     if (!MP.open || !MP.data) return;
-    const [W, H] = size(); if (W < 2 || H < 2) return;
-    { const dpr = window.devicePixelRatio || 1; if (mcv.width !== Math.round(W * dpr) || mcv.height !== Math.round(H * dpr)) resizeMap(); }  // the bar above can grow a line
-    const a = active();
-    const path = a ? a.p : null;
-    if (S.group !== MP.lastGroup || !MP.view) { MP.lastGroup = S.group; MP.lastPath = path; if (!MP.stay || !MP.view) fit(false); MP.stay = false; buildControls(); }
-    else if (path !== MP.lastPath) { MP.lastPath = path; buildControls(); }  // the time on screen moved onto another epoch of the fibre
+    if (size().some((v) => v < 2)) return;
+    const a = active(), path = a ? a.p : null, fresh = S.group !== MP.lastGroup;
+    if (path !== MP.place) { MP.place = path; placeLayers(); }
+    if (fresh || path !== MP.lastPath) { MP.lastGroup = S.group; MP.lastPath = path; buildControls(); }  // without a new recording, the time on screen moved onto another epoch of the fibre
+    const [W, H] = size(), ratio = window.devicePixelRatio || 1; if (W < 2 || H < 2) return;
+    if (mcv.width !== Math.round(W * ratio) || mcv.height !== Math.round(H * ratio)) { resizeMap(); if (MP.view && MP.fitted) fit(MP.fitted === "all"); }  // what is above or below the map grew or shrank
+    if (!MP.view || (fresh && !MP.stay)) fit(false);
+    if (fresh) MP.stay = false;
     mctx.fillStyle = C.bg; mctx.fillRect(0, 0, W, H);
     if (!MP.view) {
       mctx.fillStyle = C.dim; mctx.font = "14px system-ui"; mctx.textAlign = "left";
       mctx.fillText(MP.data.status === "unreadable" ? "The inventory could not be read; the server's log says why." : "The inventory places no fibre you may see.", 16, 28);
-      renderLegend(null); return;
+      renderLegend(null); credit([]); return;
     }
     const tiles = drawBasemap(W, H);
-    drawLayers(W, H);
-    for (const p of MP.data.paths) if (p.placed && (!a || p !== a.p)) strokePath(p, -Infinity, Infinity, 2, tiles ? "#5d6167" : C.dim);
+    drawLayers(W, H, ["area"]);
+    const casing = light() ? "#ffffff" : "#000000", grey = !tiles ? C.dim : light() ? "#5d6167" : "#c3c7cc";
+    const P = plotRect(), here = a && a.p.placed ? a : null;
+    const edge = (y) => here.r.unmapped ? null : toOptical(here, clamp(y, here.r.from.length ? Math.min(...here.r.from) : -Infinity, here.r.from.length ? Math.max(...here.r.from) : Infinity));
+    const w0 = here ? edge(S.view.y0) : null, w1 = here ? edge(S.view.y0 + P.h * S.view.ypp) : null;
+    if (w0 !== null && w1 !== null) { mctx.globalAlpha = 0.55; strokePath(a.p, Math.min(w0, w1), Math.max(w0, w1), 19, C.win); mctx.globalAlpha = 1; }  // the stretch the data shows
+    drawLayers(W, H, ["line"]);  // over that band, which would hide what lies along the fibre
+    for (const p of MP.data.paths) if (p.placed && p !== path) { strokePath(p, -Infinity, Infinity, 4, casing); strokePath(p, -Infinity, Infinity, 2, grey); }
     let legend = null;
-    if (a && a.p.placed) {
-      const P = plotRect(), cov = coverage(a) || [-Infinity, Infinity], paint = painter(a), casing = light() ? "#ffffff" : "#000000";
-      const edge = (y) => toOptical(a, clamp(y, a.r.from.length ? Math.min(...a.r.from) : -Infinity, a.r.from.length ? Math.max(...a.r.from) : Infinity));
-      const w0 = edge(S.view.y0), w1 = edge(S.view.y0 + P.h * S.view.ypp);
+    if (here) {
+      const cov = coverage(a) || [-Infinity, Infinity], paint = painter(a);
       legend = paint.legend;
       strokePath(a.p, -Infinity, Infinity, 3.5, casing);                    // the whole fibre, thin: the recording covers the thick part only
-      strokePath(a.p, -Infinity, Infinity, 1.5, tiles ? "#5d6167" : C.dim);
-      if (w0 !== null && w1 !== null) { mctx.globalAlpha = 0.55; strokePath(a.p, Math.min(w0, w1), Math.max(w0, w1), 19, C.win); mctx.globalAlpha = 1; }  // the stretch the data shows
+      strokePath(a.p, -Infinity, Infinity, 1.5, grey);
       strokePath(a.p, cov[0], cov[1], 8, casing);                           // a casing, so any colour reads on any ground
       strokePath(a.p, cov[0], cov[1], 5, (d) => paint.at(d) || (MP.colour ? C.tick : THEME.blue), paint.edges);
+    }
+    drawLayers(W, H, ["point"]);  // over the fibres, which would hide a site on one, but under the marks for the places pointed at
+    if (here) {
       const mark = (d, r, fill) => { const at = d === null ? null : positionAt(a.p, d); if (!at) return; const [px, py] = toPx(at[0], at[1]); mctx.beginPath(); mctx.arc(px, py, r, 0, 6.2832); mctx.fillStyle = fill; mctx.fill(); mctx.lineWidth = 2; mctx.strokeStyle = "#000"; mctx.stroke(); };
       if (w0 !== null && w1 !== null) { mark(w0, 3.5, C.win); mark(w1, 3.5, C.win); }
       if (metresPerPx() * (PRJ.m || 1) <= 25) for (const t of a.p.tracks.coupling || []) {  // fibre gathered in one place; zoomed out, the rings would hide the line
@@ -335,9 +393,9 @@
     }
     drawScale(W, H, !!legend && W < 360);  // in a narrow pane the legend takes the bottom, so the scale goes up
     renderLegend(legend);
-    const b = MP.data.basemap, credit = [tiles && b.attribution, ...Object.values(MP.layers).filter((L) => PRJ.geo && L.on && L.credit).map((L) => L.credit)].filter(Boolean);
-    $("mapCredit").textContent = credit.join(" · ");
+    credit([tiles && MP.data.basemap.attribution, ...drawn().map(([, G]) => G.credit)]);
   }
+  function credit(parts) { const el = $("mapCredit"), text = [...new Set(parts.filter(Boolean))].join(" · "); if (el.textContent !== text) el.textContent = text; }
   function drawScale(W, H, high) {
     const mPerPx = metresPerPx();
     const len = niceNumber(mPerPx * 90), px = len / mPerPx, x = W - px - 14, y = high ? 46 : H - 26;
@@ -347,7 +405,7 @@
   function renderLegend(l) {
     const el = $("mapLegend");
     if (!l) { el.hidden = true; return; }
-    const key = JSON.stringify(l); if (el.dataset.key === key) { el.hidden = false; return; }
+    const key = JSON.stringify([l, C.tick]); if (el.dataset.key === key) { el.hidden = false; return; }
     el.dataset.key = key; el.hidden = false;
     let html = `<b>${esc(l.title)}</b>`;
     if (l.items) html += l.items.map(([v, c]) => `<span><i style="background:${c}"></i>${esc(v)}</span>`).join("");
@@ -405,43 +463,89 @@
       box.innerHTML = `<span title="The inventory's coordinates are not longitude and latitude, so no web map or background layer can be laid under them.">${esc(PRJ.labels.join(", "))}${PRJ.unit ? " in " + esc(PRJ.unit) : ""}${d.frame.name ? " · " + esc(d.frame.name) : ""}</span>`;
       return;
     }
-    if (d.basemap) html += `<label title="Loads map tiles from the internet (${esc(d.basemap.attribution || "a web map")}): that site sees your address and which places you look at. Off until you tick it; this browser then remembers the tick."><input type="checkbox" id="mapBase" ${MP.basemap ? "checked" : ""}> web map</label>`;
+    if (d.basemap) html += `<label title="Loads map tiles from the internet (${esc(d.basemap.attribution || "a web map")}): that site sees your address, this server's, and which places you look at. Off until you tick it; this browser then remembers the tick."><input type="checkbox" id="mapBase" ${MP.basemap ? "checked" : ""}> web map</label>`;
     for (const name of d.layers) html += `<label><input type="checkbox" data-layer="${esc(name)}" ${kept("layer." + name) === "1" ? "checked" : ""}> ${esc(name.replace(/_/g, " "))}</label>`;
     box.innerHTML = html;
   }
-  function loadTicked() { for (const el of $("mapLayers").querySelectorAll("[data-layer]")) if (el.checked && !(MP.layers[el.dataset.layer] || {}).shapes) toggleLayer(el.dataset.layer, true); }
+  // On a new fibre: the ticked layers are loaded for where it lies, and a layer with nothing there says so.
+  // Its tick is kept for the next fibre which has it.
+  function placeLayers() { markBoxes(); loadTicked(); }
+  function markBoxes() {
+    for (const el of $("mapLayers").querySelectorAll("[data-layer]")) {
+      const name = el.dataset.layer, region = regionOf(name), L = MP.layers[name], G = L && L.on ? L.got[region] : null, label = el.parentNode;
+      const failed = !!L && L.on && L.failed === region && !G;
+      el.disabled = region === null;
+      label.classList.toggle("off", el.disabled); label.classList.toggle("busy", !!G && !G.shapes); label.classList.toggle("failed", failed);
+      label.title = failed ? "This layer could not be loaded: untick it and tick it again to retry."
+        : !el.disabled ? "" : MP.place && MP.place.placed ? "This layer has nothing where this fibre lies." : "This layer is drawn for where the fibre lies, and this recording has no place on the map.";
+    }
+  }
+  window.mapBusy = () => MP.open && Object.values(MP.layers).some((L) => Object.values(L.got).some((G) => !G.shapes));
+  function loadTicked() { for (const el of $("mapLayers").querySelectorAll("[data-layer]")) if (el.checked) toggleLayer(el.dataset.layer, true); }
   async function toggleLayer(name, on) {
-    const L = (MP.layers[name] ||= { on: false, shapes: null, credit: "" }); L.on = on; keep("layer." + name, on ? "1" : "0"); MP.under = null;
-    if (on && !L.shapes) {
+    const L = (MP.layers[name] ||= { on: false, got: {} }), region = regionOf(name); L.on = on; keep("layer." + name, on ? "1" : "0");
+    if (on && region !== null && !L.got[region]) {
+      const G = (L.got[region] = { shapes: null, credit: "" });  // held at once, so it is asked for once
+      L.failed = undefined; markBoxes();
       try {
-        const g = await api(`/viewer/map/layer/${encodeURIComponent(name)}`), shapes = [];
-        const add = (poly, lines, pr) => {
+        const g = await api(`/viewer/map/layer/${encodeURIComponent(name)}${region ? "?region=" + encodeURIComponent(region) : ""}`), shapes = [];
+        const within = (v, lo, hi, other) => (typeof v === "number" && isFinite(v) ? clamp(v, lo, hi) : other);
+        const add = (kind, lines, pr) => {
           const box = [Infinity, Infinity, -Infinity, -Infinity];
           const rings = lines.map((r) => { const o = new Float64Array(r.length * 2); r.forEach((c, i) => { const x = mx(c[0]), y = my(c[1]); o[2 * i] = x; o[2 * i + 1] = y; box[0] = Math.min(box[0], x); box[1] = Math.min(box[1], y); box[2] = Math.max(box[2], x); box[3] = Math.max(box[3], y); }); return o; });
-          shapes.push({ poly, rings, box, fill: pr.fill, stroke: pr.stroke, name: pr.name });
+          shapes.push({ kind, rings, box, fill: pr.fill, stroke: pr.stroke, name: pr.name, width: within(pr.width, 0.5, 20, 1.2), radius: within(pr.radius, 0.5, 20, 3), opacity: within(pr.opacity, 0, 1, kind === "area" ? 0.42 : 1) });
         };
-        for (const f of g.features || []) {
+        if (!Array.isArray(g.features)) throw new Error("not a GeoJSON FeatureCollection");
+        for (const f of g.features) {
           const ge = f.geometry, pr = f.properties || {}; if (!ge) continue;
-          if (ge.type === "Polygon") add(true, ge.coordinates, pr);
-          else if (ge.type === "MultiPolygon") for (const p of ge.coordinates) add(true, p, pr);
-          else if (ge.type === "LineString") add(false, [ge.coordinates], pr);
-          else if (ge.type === "MultiLineString") add(false, ge.coordinates, pr);
+          if (ge.type === "Polygon") add("area", ge.coordinates, pr);
+          else if (ge.type === "MultiPolygon") for (const p of ge.coordinates) add("area", p, pr);
+          else if (ge.type === "LineString") add("line", [ge.coordinates], pr);
+          else if (ge.type === "MultiLineString") add("line", ge.coordinates, pr);
+          else if (ge.type === "Point") add("point", [[ge.coordinates]], pr);
+          else if (ge.type === "MultiPoint") add("point", [ge.coordinates], pr);
         }
-        L.shapes = shapes; L.credit = typeof g.attribution === "string" ? g.attribution : "";
+        G.many = shapes.reduce((n, sh) => n + (sh.kind === "point" ? sh.rings[0].length / 2 : 0), 0) > 5000;
+        G.shapes = shapes; G.credit = typeof g.attribution === "string" ? g.attribution : "";
       } catch (e) {
-        toast(`layer ${name}: ${e.message}`); L.on = false; keep("layer." + name, "0");
-        const el = $("mapLayers").querySelector(`[data-layer="${CSS.escape(name)}"]`); if (el) el.checked = false;
+        delete L.got[region]; L.failed = region;  // the tick is kept: the fault may pass, and another region may be fine
+        if (L.on && regionOf(name) === region) toast(`layer ${name.replace(/_/g, " ")}: ${e.message}`);
       }
     }
-    MP.under = null; soon();
+    markBoxes();
+    MP.under = {}; soon();
   }
-  // What a background layer says of the place under the cursor: the name of its shape there.
+  // How far a place is from a line or from the nearest of some points, in map units.
+  function offLine(q, x, y) {
+    let best = Infinity;
+    for (let i = 0; i + 3 < q.length; i += 2) {
+      const dx = q[i + 2] - q[i], dy = q[i + 3] - q[i + 1], f = clamp(((x - q[i]) * dx + (y - q[i + 1]) * dy) / (dx * dx + dy * dy || 1), 0, 1);
+      best = Math.min(best, Math.hypot(q[i] + f * dx - x, q[i + 1] + f * dy - y));
+    }
+    return best;
+  }
+  function offPoints(q, x, y, reach) {
+    let best = Infinity;
+    for (let i = 0; i < q.length; i += 2) if (Math.abs(q[i] - x) <= reach && Math.abs(q[i + 1] - y) <= reach) best = Math.min(best, Math.hypot(q[i] - x, q[i + 1] - y));
+    return best;
+  }
+  // What a background layer says of the place under the cursor: the name of its shape there. A point or a
+  // line is there if it is within a few pixels, and the nearest one goes before the area it lies on.
   function groundAt(p) {
     const v = MP.view, [W, H] = size(), x = v.cx + (p.x - W / 2) / v.k, y = v.cy + (p.y - H / 2) / v.k, out = [];
-    for (const [name, L] of Object.entries(MP.layers)) {
-      if (!L.on || !L.shapes || !PRJ.geo) continue;
+    for (const [name, L] of drawn()) {
+      let near = null, off = Infinity;
       for (const sh of L.shapes) {
-        if (!sh.poly || !sh.name || x < sh.box[0] || x > sh.box[2] || y < sh.box[1] || y > sh.box[3]) continue;
+        if (sh.kind === "area" || !sh.name) continue;
+        const reach = ((sh.kind === "point" ? sh.radius : sh.width / 2) + 3) / v.k;
+        if (x < sh.box[0] - reach || x > sh.box[2] + reach || y < sh.box[1] - reach || y > sh.box[3] + reach) continue;
+        const d = sh.kind === "point" ? offPoints(sh.rings[0], x, y, reach) : sh.rings.reduce((least, q) => Math.min(least, offLine(q, x, y)), Infinity);
+        if (d <= reach && d <= off) { near = sh; off = d; }
+      }
+      if (near) { out.push(`${name.replace(/_/g, " ")}: ${near.name}`); continue; }
+      for (let k = L.shapes.length - 1; k >= 0; k--) {  // the last drawn lies on top
+        const sh = L.shapes[k];
+        if (sh.kind !== "area" || !sh.name || x < sh.box[0] || x > sh.box[2] || y < sh.box[1] || y > sh.box[3]) continue;
         let inside = false;
         for (const r of sh.rings) for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) if ((r[i + 1] > y) !== (r[j + 1] > y) && x < ((r[j] - r[i]) * (y - r[i + 1])) / (r[j + 1] - r[i + 1]) + r[i]) inside = !inside;
         if (inside) { out.push(`${name.replace(/_/g, " ")}: ${sh.name}`); break; }
@@ -465,7 +569,7 @@
   // `passing`: the window's width opened or shut the pane, not the user, whose choice is kept as it was.
   function show(open, passing) {
     relayout(() => { MP.open = open; pane.hidden = !open; if (open) setWidth(+kept("share") || 0.38); });
-    $("btnMap").setAttribute("aria-pressed", open); if (!passing) { keep("open", open ? "1" : "0"); MP.shut = false; }
+    $("btnMap").setAttribute("aria-pressed", open); $("mapOpen").hidden = open || $("btnMap").hidden; if (!passing) { keep("open", open ? "1" : "0"); MP.shut = false; }
     if (open) { loadTicked(); if (!MP.view) fit(false); }
   }
 
@@ -514,13 +618,22 @@
     const len = (r) => { const s = span(r); return s[1] - s[0]; };
     return fits.find((r) => r.key === S.group) || fits.sort((x, y) => len(y) - len(x))[0];
   }
+  // Where the view has to start for the middle of the screen to be in the time a recording spent on a path: where it
+  // is if it is there already. A recording which ran on over a re-laid fibre has another path before or after.
+  function enter(path) {
+    const a = active(), r = path.recordings.find((q) => q.key === S.group); if (!r || !S.xTime || (a && a.p === path)) return S.view.x0;
+    const half = (plotRect().w * S.view.spp) / 2, [t0, t1] = r.time || [], lo = t0 ? tau(parseTime(t0)) : -Infinity, hi = t1 ? tau(parseTime(t1)) : Infinity;
+    return (hi - lo > 2 * half ? clamp(S.view.x0 + half, lo + half, hi - half) : (lo + hi) / 2) - half;
+  }
   // Shows a place of the fibre in the data, at the zoom the data had, and marks it for a moment on both.
   function jump(hit) {
     const rec = recordingAt(hit.path, hit.d);
     if (!rec) { toast(`No recording of ${hit.path.name} covers ${about(hit.d, hit.path)}.`); return; }
     const go = (ypp) => {
-      const b = active(), y = b ? toProduct(b, hit.d) : null; if (y === null) return;
-      pushView(); moved();
+      const x0 = S.view.x0, x1 = enter(hit.path); S.view.x0 = x1;
+      const b = active(), y = b && b.p === hit.path ? toProduct(b, hit.d) : null; S.view.x0 = x0;
+      if (y === null) { toast(`The recording cannot be shown at ${about(hit.d, hit.path)}.`); return; }
+      pushView(); moved(); S.view.x0 = x1;
       if (ypp) S.view.ypp = Math.min(ypp, S.view.ypp);  // a recording just opened shows all of itself: keep the zoom instead
       S.view.y0 = y - (plotRect().h * S.view.ypp) / 2; clampPos();
       MP.pin = { path: b.p, d: hit.d, until: performance.now() + 4000 }; setTimeout(redraw, 4100); redraw();
@@ -528,17 +641,19 @@
     if (rec.key === S.group) { go(); return; }
     const ypp = S.view.ypp;
     MP.hover = null; tip.style.display = "none"; MP.stay = true;  // the map stays where the click was made
-    setGroup(rec.key).then(() => { toast(`Opened ${rec.key}, which covers ${about(hit.d, hit.path)}.`); go(ypp); }).catch((e) => { MP.stay = false; toast(`could not open ${rec.key}: ${e.message}`); });
+    setGroup(rec.key).then(() => { if (S.group !== rec.key) return; toast(`Opened ${rec.key}, which covers ${about(hit.d, hit.path)}.`); go(ypp); }).catch((e) => { MP.stay = false; toast(`could not open ${rec.key}: ${e.message}`); });
   }
-  mcv.addEventListener("mousedown", (ev) => { if (MP.view) MP.drag = { p: mpos(ev), cx: MP.view.cx, cy: MP.view.cy, moved: false }; });
+  mcv.addEventListener("mousedown", (ev) => { if (MP.view && ev.button === 0) MP.drag = { p: mpos(ev), cx: MP.view.cx, cy: MP.view.cy, moved: false }; });
   window.addEventListener("mouseup", (ev) => {
-    const d = MP.drag; MP.drag = null; if (!d || d.moved || ev.target !== mcv) return;
+    const d = MP.drag; if (!d || ev.button !== 0) return;
+    MP.drag = null; if (d.moved) soon(); if (d.moved || ev.target !== mcv) return;
     const hit = nearest(mpos(ev)); if (hit) jump(hit);
   });
   window.addEventListener("mousemove", (ev) => {
     if (!MP.open || !MP.data) return;
+    if (MP.drag && !(ev.buttons & 1)) { MP.drag = null; soon(); }  // let go where the page could not see it
     if (MP.drag) {
-      const p = mpos(ev), d = MP.drag; if (Math.hypot(p.x - d.p.x, p.y - d.p.y) > 4) d.moved = true;
+      const p = mpos(ev), d = MP.drag; if (Math.hypot(p.x - d.p.x, p.y - d.p.y) > 4) { d.moved = true; tip.style.display = "none"; }
       if (d.moved) { MP.fitted = null; MP.view.cx = d.cx - (p.x - d.p.x) / MP.view.k; MP.view.cy = d.cy - (p.y - d.p.y) / MP.view.k; soon(); }
       return;
     }
@@ -549,10 +664,9 @@
       if (hit) {
         const mine = a && hit.path === a.p, rec = recordingAt(hit.path, hit.d);
         if (!mine) lines.push(hit.path.name);
-        lines.push(...describe(hit));
+        lines.push(...describe(hit), ...groundAt(p));
         lines.push(!rec ? "no recording covers this place" : rec.key === S.group ? "click: show this place in the data" : `click: open ${rec.key}`);
-      }
-      lines.push(...groundAt(p));
+      } else lines.push(...groundAt(p));
       if (lines.length) {
         tip.textContent = lines.join("\n"); tip.style.display = "block";
         tip.style.left = clamp(p.x + 14, 0, Math.max(0, mcv.clientWidth - tip.offsetWidth - 4)) + "px";
@@ -567,8 +681,9 @@
   });
   function zoom(f, p) {
     const [W, H] = size(), v = MP.view, wx = v.cx + (p.x - W / 2) / v.k, wy = v.cy + (p.y - H / 2) / v.k;
-    MP.fitted = null;
+    MP.fitted = null; MP.zoomed = performance.now();
     v.k = clamp(v.k * f, PRJ.geo ? 200 : (MP.k0 || v.k) / 1000, PRJ.geo ? 2 ** 28 : (MP.k0 || v.k) * 1e6); v.cx = wx - (p.x - W / 2) / v.k; v.cy = wy - (p.y - H / 2) / v.k; soon();
+    if (MP.drag) MP.drag = { p, cx: v.cx, cy: v.cy, moved: true };  // a drag goes on from here
   }
   mcv.addEventListener("wheel", (ev) => { if (!MP.view) return; ev.preventDefault(); zoom(Math.exp(-ev.deltaY * 0.0015), mpos(ev)); }, { passive: false });
   mcv.addEventListener("dblclick", () => { fit(false); soon(); });
@@ -585,6 +700,9 @@
     ev.preventDefault(); ev.stopPropagation(); soon();
   });
   $("btnMap").addEventListener("click", () => show(!MP.open));
+  // the arrows hide each other, so a key's press hands the focus to the other one, and a mouse's to the data
+  for (const [id, open, other] of [["mapShut", false, "mapOpen"], ["mapOpen", true, "mapShut"]])
+    $(id).addEventListener("click", (ev) => { show(open); (ev.detail > 0 ? cv : $(other)).focus({ preventScroll: true }); });
   $("mapFit").addEventListener("click", () => { fit(false); soon(); });
   $("mapAll").addEventListener("click", () => { fit(true); soon(); });
   const unfold = (el) => el.setAttribute("aria-expanded", el.classList.toggle("all"));
@@ -592,11 +710,12 @@
   $("mapNote").addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); ev.stopPropagation(); unfold(ev.currentTarget); } });
   $("mapColour").addEventListener("change", (ev) => { MP.colour = ev.target.value; keep("colour", MP.colour); ev.target.blur(); cv.focus({ preventScroll: true }); redraw(); });
   $("mapLayers").addEventListener("change", (ev) => {
-    if (ev.target.id === "mapBase") { MP.basemap = ev.target.checked; keep("base", MP.basemap ? "1" : "0"); soon(); }
+    if (ev.target.id === "mapBase") { MP.basemap = ev.target.checked; keep("base", MP.basemap ? tileSite() : "0"); soon(); }
     else if (ev.target.dataset.layer) toggleLayer(ev.target.dataset.layer, ev.target.checked);
   });
-  // a press on a button or tick box of the map hands the keys back to the data, as the page's other bars do
-  $("mapBar").addEventListener("click", (ev) => { if (ev.target.closest("button, input[type=checkbox], label") && !ev.target.closest("select")) cv.focus({ preventScroll: true }); });
+  // a mouse press (a key's has no detail) on a button or tick box of the map hands the keys back to the data, as the page's other bars do
+  $("mapBar").addEventListener("click", (ev) => { if (ev.detail > 0 && ev.target.closest("button, input[type=checkbox], label") && !ev.target.closest("select")) cv.focus({ preventScroll: true }); });
+  new ResizeObserver(() => soon()).observe($("mapBody"));  // the note unfolds, the bar or the credits grow a line
   // the edge between the map and the data drags; a double-click puts it back
   $("mapEdge").addEventListener("mousedown", (ev) => {
     ev.preventDefault(); let share = null;  // a press which drags nowhere changes nothing
@@ -614,10 +733,14 @@
   });
 
   (async () => {
-    try { MP.data = prepare(await api("/viewer/map")); } catch (e) { MP.data = { paths: [], layers: [], basemap: null, status: "none" }; }
+    try { MP.data = prepare(await api("/viewer/map")); } catch (e) {
+      MP.data = { paths: [], layers: [], basemap: null, status: "none" };
+      if (!e.status || e.status >= 500) toast(`The map could not be loaded: ${e.message}`);
+    }
     const any = MP.data.paths.some((p) => p.placed);
     $("btnMap").hidden = !(MP.data.paths.length || MP.data.status === "unreadable");  // nothing to show, nothing to press
-    MP.basemap = !!MP.data.basemap && kept("base") === "1";  // tiles from the internet only once the user has asked for them
+    $("mapOpen").hidden = $("btnMap").hidden;
+    MP.basemap = !!MP.data.basemap && kept("base") === tileSite();  // tiles from the internet only once the user has asked for them, from this site
     MP.colour = kept("colour") || "";
     buildLayerBoxes(); buildControls();
     const want = kept("open");

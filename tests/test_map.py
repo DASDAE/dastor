@@ -1,6 +1,7 @@
 """Tests for the viewer's map: the fibre's layout from the spool's inventory."""
 
 import json
+import os
 import shutil
 
 import dascore as dc
@@ -275,6 +276,10 @@ class TestVisibility:
         assert hidden["paths"] == [] and hidden["frame"] is None
 
 
+# A layer of one point, whose longitude is to be filled in.
+POINT = '{"features": [{"geometry": {"type": "Point", "coordinates": [LON, 2]}}]}'
+
+
 class TestBackground:
     """Tests for the background layers and the web map."""
 
@@ -300,6 +305,107 @@ class TestBackground:
             assert reply.json()["type"] == "FeatureCollection"
             for name in ("linked", "notes", "inner", ".hidden", "nothing"):
                 assert client.get(f"/v1/viewer/map/layer/{name}").status_code == 404
+
+    def test_a_folder_is_one_layer_with_a_file_for_each_region(
+        self, viewer_dir, tmp_path, layers
+    ):
+        """The map lists each region's extent, stated or worked out."""
+        folder = layers / "bedrock"
+        folder.mkdir()
+        line = {"type": "LineString", "coordinates": [[-7, 52], [-6, 53.5]]}
+        feature = {"type": "Feature", "properties": {}, "geometry": line}
+        drawing = {"type": "FeatureCollection", "features": [feature]}
+        (folder / "west.geojson").write_text(json.dumps(drawing))
+        stated = {**drawing, "bbox": [-5, 50, 0, 2, 56, 10]}
+        (folder / "east.geojson").write_text(json.dumps(stated))
+        (folder / "broken.geojson").write_text("{")
+        (folder / "outside.geojson").symlink_to(tmp_path / "outside.geojson")
+        (layers / "nothing").mkdir()
+        (layers / "elsewhere").symlink_to(folder)
+        with make_client(viewer_dir, tmp_path, layers=str(layers)) as client:
+            reply = client.get("/v1/viewer/map").json()
+            assert reply["layers"] == ["bedrock", "geology"]
+            assert reply["regions"] == {
+                "bedrock": {"east": [-5, 50, 2, 56], "west": [-7, 52, -6, 53.5]}
+            }
+            url = "/v1/viewer/map/layer/bedrock"
+            west = client.get(url, params={"region": "west"})
+            assert west.json() == drawing
+            for region in ("", "north", "outside", "../geology"):
+                reply = client.get(url, params={"region": region})
+                assert reply.status_code == 404
+
+    @pytest.mark.parametrize(
+        "members, extent",
+        [
+            ({}, [1, 2, 3, 4]),
+            ({"bbox": [0, 0]}, [1, 2, 3, 4]),  # no extent: worked out instead
+            ({"bbox": [0, 0, float("nan"), 9]}, [1, 2, 3, 4]),
+            ({"bbox": [179, -9, -179, 9]}, [179, -9, -179, 9]),
+        ],
+    )
+    def test_the_extent_is_that_of_what_is_drawn(self, tmp_path, members, extent):
+        """A feature the page skips does not cost its file its place."""
+        line = {"type": "LineString", "coordinates": [[1, 2], [3, 4, 50]]}
+        collection = {"type": "GeometryCollection", "geometries": [line]}
+        features = [
+            {"type": "Feature", "geometry": g} for g in (None, collection, line)
+        ]
+        path = tmp_path / "x.geojson"
+        path.write_text(json.dumps({"features": features, **members}))
+        assert mapview.regions({"x": path}) == {"x": extent}
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "{",
+            "[]",
+            '{"features": 3}',
+            '{"features": []}',
+            POINT.replace("LON", "1e999"),
+            POINT.replace("LON", '"a"'),
+            '{"features": ' + "[" * 100_000,
+        ],
+    )
+    def test_a_region_which_cannot_be_placed_is_left_out(self, tmp_path, text):
+        """One bad file does not take the map away."""
+        path = tmp_path / "x.geojson"
+        path.write_text(text)
+        assert mapview.regions({"x": path}) == {}
+
+    def test_a_region_which_goes_or_comes_back(self, tmp_path):
+        """A file which cannot be read now is asked for again later."""
+        path = tmp_path / "x.geojson"
+        assert mapview.regions({"x": path}) == {}
+        path.write_text(POINT.replace("LON", "1"))
+        path.chmod(0)
+        mapview.regions({"x": path})
+        path.chmod(0o644)
+        assert mapview.regions({"x": path}) == {"x": [1, 2, 1, 2]}
+
+    def test_a_name_which_is_not_text_is_left_out(self, tmp_path):
+        """A reply cannot hold it, and the other layers are still offered."""
+        for name in (b"caf\xe9.geojson", b"good.geojson"):
+            (tmp_path / os.fsdecode(name)).write_text("{}")
+        assert list(mapview.layers(tmp_path)) == ["good"]
+
+    @pytest.mark.parametrize("encoding", ["gzip", "identity"])
+    def test_a_layer_is_gzipped_if_the_client_takes_it(
+        self, viewer_dir, tmp_path, layers, encoding
+    ):
+        """A layer is the same GeoJSON either way: national geology is megabytes."""
+        with make_client(viewer_dir, tmp_path, layers=str(layers)) as client:
+            url = "/v1/viewer/map/layer/geology"
+            reply = client.get(url, headers={"Accept-Encoding": encoding})
+            assert reply.headers["content-type"] == "application/geo+json"
+            assert (reply.headers.get("content-encoding") == "gzip") == (
+                encoding == "gzip"
+            )
+            assert reply.content == (layers / "geology.geojson").read_bytes()
+            again = {"If-None-Match": reply.headers["etag"]}
+            assert client.get(url, headers=again).status_code == 304
+            (layers / "geology.geojson").write_text('{"features": []}')
+            assert client.get(url, headers=again).json() == {"features": []}
 
     def test_the_web_map_is_off_unless_configured(self, viewer_dir, tmp_path):
         """No tile address is given to the page unless the config states one."""
