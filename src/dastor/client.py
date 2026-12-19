@@ -12,8 +12,9 @@ from pathlib import Path
 import dascore as dc
 import numpy as np
 from dascore.core.spool import Spool
-from dascore.io.index.backend import get_backend
-from dascore.io.index.catalog import _DIRECTORY_ORDER, PatchCatalog, PatchResolver
+from dascore.core.summary import normalize_source_patch_key
+from dascore.io._index.backend import get_backend
+from dascore.io._index.catalog import _DIRECTORY_ORDER, PatchCatalog, PatchResolver
 
 from dastor.wire import decode_patch
 
@@ -98,7 +99,8 @@ class Client:
         catalog.backend.write_sources(records)
         df = catalog.to_df()
         if len(df):
-            keys = zip(df["source_path"], df["source_patch_key"], strict=True)
+            patch_keys = df["source_patch_key"].map(normalize_source_patch_key)
+            keys = zip(df["source_path"], patch_keys, strict=True)
             resolver.ids = dict(zip(keys, df["data_id"], strict=True))
         out = Spool()
         out._catalog = catalog
@@ -156,7 +158,9 @@ class _RemoteResolver(PatchResolver):
 
     def resolve(self, row, **trim) -> dc.Patch:
         """Return the patch a row comes from, trimmed to the hints."""
-        path, key = str(row["source_path"]), str(row["source_patch_key"])
+        # a chunk plan's rows hold None for a file of one patch
+        path = str(row["source_path"])
+        key = normalize_source_patch_key(row["source_patch_key"])
         source = path.removeprefix(self.prefix)
         data_id = self.ids[(path, key)]
         return self.client._fetch(data_id, source, key, trim)

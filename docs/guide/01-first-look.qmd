@@ -7,12 +7,10 @@ In this tutorial you make a small directory of DAS data, open it in the viewer, 
 
 ## Install dastor
 
-dastor needs DASCore's `dev` branch, so install both from GitHub:
+Install it from GitHub; it brings DASCore 1.0.0b1 or later with it:
 
 ```bash
-pip install \
-  "dascore @ git+https://github.com/DASDAE/dascore@dev" \
-  "dastor @ git+https://github.com/DASDAE/dastor"
+pip install "dastor @ git+https://github.com/DASDAE/dastor"
 ```
 
 ## Make some data

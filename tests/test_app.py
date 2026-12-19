@@ -4,7 +4,7 @@ import dascore as dc
 import pyarrow as pa
 import pytest
 from conftest import ALICE_KEY, BOB_KEY, auth
-from dascore.io.index.backend import get_backend
+from dascore.io._index.backend import get_backend
 from fastapi.testclient import TestClient
 
 from dastor.app import create_app
@@ -228,7 +228,13 @@ def test_index_of_nothing_is_empty(settings, tmp_path):
     backend.close()
 
 
-def test_patch_only_params_are_not_ignored_elsewhere(client):
-    # Only /v1/patch takes source_path; elsewhere it isn't silently dropped.
-    response = client.get("/v1/contents", params={"source_path": "file_0.h5"})
-    assert response.status_code == 400
+def test_source_path_is_not_ignored_by_contents(client):
+    # It narrows the contents, as any attribute does, and isn't silently dropped.
+    def paths(**params):
+        return [
+            x["source_path"] for x in client.get("/v1/contents", params=params).json()
+        ]
+
+    assert len(paths()) > 1
+    assert paths(source_path="file_0.h5") == ["file_0.h5"]
+    assert paths(source_path="nope.h5") == []

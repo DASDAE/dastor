@@ -18,10 +18,9 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Physics",
 ]
 dependencies = [
-    # The first DASCore build with the ARROW format and the inventory
-    # fields the viewer map reads; no release has them yet, so this
-    # installs only from DASCore's dev branch (see README).
-    "dascore>=0.1.26.dev643",
+    # The first release with the ARROW format and the inventory fields the
+    # viewer map reads. Naming a pre-release lets pip and uv install it.
+    "dascore>=1.0.0b1",
     "fastapi>=0.115",
     "pyarrow>=19",
     "pydantic>=2.7",
@@ -74,7 +73,3 @@ cache-keys = [
     { file = "pyproject.toml" },
     { git = { commit = true, tags = true } },
 ]
-
-# DASCore's dev branch carries the spool index features dastor builds on.
-[tool.uv.sources]
-dascore = { git = "https://github.com/DASDAE/dascore", branch = "dev" }

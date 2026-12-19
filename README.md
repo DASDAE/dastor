@@ -8,12 +8,10 @@ dastor is a server for distributed acoustic sensing (DAS) data, similar in spiri
 
 ## Install
 
-dastor needs DASCore's `dev` branch until a DASCore release includes what it uses, so install both from GitHub:
+Install dastor from GitHub; it brings DASCore 1.0.0b1 or later with it:
 
 ```bash
-pip install \
-  "dascore @ git+https://github.com/DASDAE/dascore@dev" \
-  "dastor @ git+https://github.com/DASDAE/dastor"
+pip install "dastor @ git+https://github.com/DASDAE/dastor"
 ```
 
 ## Quick start
@@ -59,4 +57,4 @@ uv run pytest -m browser    # the viewer in a headless Chromium; not run in CI
 uv run --group docs great-docs build    # the docs site, in great-docs/_site (needs Quarto)
 ```
 
-dastor tracks DASCore's `dev` branch (see `[tool.uv.sources]` in `pyproject.toml`). The docs' pages are in `docs/guide/`.
+dastor needs DASCore 1.0.0b1 or later. The docs' pages are in `docs/guide/`.

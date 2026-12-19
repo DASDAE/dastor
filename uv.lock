@@ -446,8 +446,8 @@ wheels = [
 
 [[package]]
 name = "dascore"
-version = "0.1.26.dev643+g4d2660d19"
-source = { git = "https://github.com/DASDAE/dascore?branch=dev#4d2660d19e97a49bf4e6d334cb9da08f87877d10" }
+version = "1.0.0b1"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "array-api-compat" },
     { name = "filelock" },
@@ -463,6 +463,10 @@ dependencies = [
     { name = "scipy" },
     { name = "typing-extensions" },
     { name = "universal-pathlib" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/bc/1c/089da7084057426779ad10a62a522ad95b8418e8260ef3bb2013c4910b12/dascore-1.0.0b1.tar.gz", hash = "sha256:ec32986c366529552d98368fa6b894a52f6ddd068a1119bd242fdd8a7bda7531", size = 3078021, upload-time = "2026-12-18T09:20:29.808Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9c/5b/8d34888c1dff52b243ccaff684371923f013ac31590c15537a46037d8abd/dascore-1.0.0b1-py3-none-any.whl", hash = "sha256:925bf70a778fbfc79e9784233924ab33d5ce9a23b4b3e1b652628538b4597852", size = 1688785, upload-time = "2026-12-18T09:20:28.014Z" },
 ]
 
 [[package]]
@@ -490,7 +494,7 @@ docs = [
 
 [package.metadata]
 requires-dist = [
-    { name = "dascore", git = "https://github.com/DASDAE/dascore?branch=dev" },
+    { name = "dascore", specifier = ">=1.0.0b1" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "pyarrow", specifier = ">=19" },
     { name = "pydantic", specifier = ">=2.7" },
