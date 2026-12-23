@@ -2107,6 +2107,7 @@ window.addEventListener("keydown", (ev) => {
   if (document.querySelector("dialog#signIn[open]")) return;
   if ($("help").open) { if (k === "?") { $("help").close(); ev.preventDefault(); } return; }
   if ((k === " " || k === "Enter") && t.closest && t.closest("button, summary, a")) return;
+  if ((k === " " || k === "Tab") && t.closest && t.closest("#mapBar, #mapNote, .fold")) return;  // Space ticks a box of the map's bar, and Tab leaves it
   if ((ev.ctrlKey || ev.metaKey) && k.toLowerCase() === "z") { ev.preventDefault(); if (ev.shiftKey) restore(S.redo, S.undo); else restore(S.undo, S.redo); return; }
   if ((ev.ctrlKey || ev.metaKey) && k.toLowerCase() === "y") { ev.preventDefault(); restore(S.redo, S.undo); return; }
   if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
@@ -2332,7 +2333,7 @@ async function init() {
     Object.assign(S.view, { x0: v[0], spp: v[1], y0: v[2], ypp: v[3] }); clampView();
   }
   // for tests: nothing is loading, waiting to load, or unsaved
-  window.dastorIdle = () => !settling && inflight === 0 && queue.length === 0 && !rafPending && S.sets.every((s) => !s.dirty && !s.saving);
+  window.dastorIdle = () => !settling && !(window.mapBusy && window.mapBusy()) && inflight === 0 && queue.length === 0 && !rafPending && S.sets.every((s) => !s.dirty && !s.saving);
   window.dastorReady = true;
   redraw();
 }

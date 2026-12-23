@@ -11,7 +11,7 @@ import dascore as dc
 import dascore.exceptions as dce
 import numpy as np
 import pandas as pd
-from dascore.io.index.backend import get_backend
+from dascore.io._index.backend import get_backend
 
 from dastor.acl import (
     matching_rows,

@@ -1,6 +1,6 @@
 # Agent instructions
 
-dastor is a FastAPI server for DAS data built on DASCore's `dev` branch.
+dastor is a FastAPI server for DAS data built on DASCore (1.0.0b1 or later).
 
 - Layout: `src/dastor/` (`config`, `auth`, `acl`, `catalog`, `query`, `wire`, `tiles`, `annotations`, `sync`, `proxy`, `mapview`, `app`, `cli`, `client`, `notebook`), the viewer's page in `src/dastor/static/`, tests in `tests/`.
 - The server serves one spool: one data directory and its index. Datasets are told apart by attributes or `source_path`, not by separate spools.

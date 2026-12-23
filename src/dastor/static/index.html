@@ -40,10 +40,12 @@
       <button class="small" id="mapAll" title="fit every fibre">all</button>
     </div>
     <div id="mapNote" tabindex="0" role="button" aria-expanded="false" hidden></div>
-    <div id="mapBody"><canvas id="mapCv" tabindex="0" role="img" aria-label="map of the fibre"></canvas><div id="mapLegend" hidden></div><div id="mapTip"></div><div id="mapCredit"></div></div>
+    <div id="mapBody"><canvas id="mapCv" tabindex="0" role="img" aria-label="map of the fibre"></canvas><div id="mapLegend" hidden></div><div id="mapTip"></div></div>
+    <div id="mapCredit"></div>
     <div id="mapEdge" title="drag to resize; double-click to reset"></div>
+    <button id="mapShut" class="fold" title="Hide the map" aria-label="hide the map">&#9664;</button>
   </div>
-  <div id="view"><canvas id="cv" tabindex="0"></canvas><div id="toast" role="status" aria-live="polite"></div><div id="tip"></div>
+  <div id="view"><button id="mapOpen" class="fold" title="Show the map" aria-label="show the map" hidden>&#9654;</button><canvas id="cv" tabindex="0"></canvas><div id="toast" role="status" aria-live="polite"></div><div id="tip"></div>
     <input id="labelBox" type="text" list="labelList" placeholder="label" aria-label="label" hidden><datalist id="labelList"></datalist></div>
   <div id="side" role="dialog" aria-label="more" hidden>
     <div class="tabs" role="tablist">
@@ -110,8 +112,9 @@
     <tr class="group"><th colspan="2">Map (the map button, when the data has an inventory)</th></tr>
     <tr><td><b>Hover</b></td><td>over the data marks the place on the map; over the fibre marks its distance in the data</td></tr>
     <tr><td><b>Click</b></td><td>on a fibre: show that place in the data, opening a recording which covers it if this one does not</td></tr>
+    <tr><td><b>Layers</b></td><td>tick one to draw it behind the fibre; hovering names what is there. A grey one has nothing where this fibre lies</td></tr>
     <tr><td><b>Wheel, drag</b></td><td>zoom and pan the map; double-click fits the recording; after a click on the map the arrows, + &minus; and w move it (Esc gives the keys back)</td></tr>
-    <tr><td><b>Edge</b></td><td>drag the map's right edge to resize it; double-click to reset</td></tr>
+    <tr><td><b>Edge</b></td><td>drag the map's right edge to resize it; double-click to reset; the arrow on it hides the map and brings it back</td></tr>
     <tr class="group"><th colspan="2">Select and edit</th></tr>
     <tr><td><b>Click</b></td><td>select an annotation; Shift + click adds or removes one</td></tr>
     <tr><td><b>Double-click</b></td><td>from the pan tool, the select tool (also <b>v</b>)</td></tr>

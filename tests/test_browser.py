@@ -11,17 +11,21 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import dascore as dc
 import pytest
 from conftest import ALICE_KEY, VIEW_KEY, free_port, live
+from test_map import write_inventory
 
 from dastor.annotations import AnnotationStore
 from dastor.app import create_app
 from dastor.auth import hash_key
+from dastor.cli import browse_settings
 from dastor.config import Limits, Settings
 from dastor.notebook import Viewer
 
@@ -1471,3 +1475,298 @@ class TestSync:
         tags = {patch.attrs.tag for patch in dc.spool(path)}
         assert tags == {"raw"}
         assert page.js("document.getElementById('btnSync').textContent") == "Sync"
+
+
+def _feature(kind, coordinates, **properties) -> dict:
+    """Return a GeoJSON feature."""
+    geometry = {"type": kind, "coordinates": coordinates}
+    return {"type": "Feature", "properties": properties, "geometry": geometry}
+
+
+class _Tiles(BaseHTTPRequestHandler):
+    """A web map's site which has no tiles, and notes who asks for them."""
+
+    seen: list[str | None] = []
+
+    def do_GET(self):
+        """Note the referrer, and send nothing."""
+        self.seen.append(self.headers.get("Referer"))
+        self.send_error(404)
+
+    def log_message(self, *args):
+        """Keep the test's output clean."""
+
+
+def _second_fibre(data: Path) -> None:
+    """Put a recording beside the viewer's, on a fibre in another country."""
+    inventory = data / ".inventory"
+    arrays = inventory / "fiber_arrays"
+    shutil.copytree(arrays / "DEMO.CABLE", arrays / "DEMO.FAR")
+    geometry = arrays / "DEMO.FAR" / "path" / "geometry.csv"
+    moved = geometry.read_text().replace("-6.99", "139.99").replace("-7.0", "140.0")
+    geometry.write_text(moved.replace("53.0", "-20.0"))
+    text = (inventory / "acquisitions" / f"{VIEW_KEY}.yaml").read_text()
+    # only its channels are tied to the fibre, which the page cannot follow
+    text = text.replace("instrument_distance:", "channel:")
+    (inventory / "acquisitions" / f"{FAR_KEY}.yaml").write_text(text)
+    for number, patch in enumerate(dc.spool(data).update()):
+        for key in (FAR_KEY, LOST_KEY):
+            new = patch.update_attrs(acquisition_key=key)
+            dc.write(new, data / f"{key}_{number}.h5", "DASDAE")
+
+
+FAR_KEY = "DEMO.FAR..B1"
+LOST_KEY = "DEMO.LOST..C1"  # in no inventory
+
+
+class TestMap:
+    """The map pane and the background layers behind its fibres."""
+
+    # Where the map shows a colour: the middle of its pixels, on the page.
+    FIND = """(([r, g, b]) => {
+      const cv = document.getElementById("mapCv"), box = cv.getBoundingClientRect();
+      const px = cv.getContext("2d").getImageData(0, 0, cv.width, cv.height).data;
+      let n = 0, x = 0, y = 0;
+      for (let i = 0; i < px.length; i += 4)
+        if (px[i] === r && px[i + 1] === g && px[i + 2] === b) {
+          n++; x += (i / 4) % cv.width; y += Math.floor(i / 4 / cv.width);
+        }
+      const k = cv.width / box.width;
+      return n ? { n, x: box.x + x / n / k, y: box.y + y / n / k } : null;
+    })"""
+    BLUE = "[...THEME.blue.matchAll(/[0-9a-f]{2}/gi)].map(m => parseInt(m[0], 16))"
+
+    @pytest.fixture
+    def layers(self, tmp_path) -> Path:
+        """A directory with a layer of each kind, and two made of regions."""
+        root = tmp_path / "layers"
+
+        def write(name, *features, **members):
+            path = root / f"{name}.geojson"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            document = {"type": "FeatureCollection", "features": features, **members}
+            path.write_text(json.dumps(document))
+
+        def square(lon, lat, half, **properties):
+            corners = ((-1, -1), (1, -1), (1, 1), (-1, 1), (-1, -1))
+            ring = [[lon + x * half, lat + y * half] for x, y in corners]
+            return _feature("Polygon", [ring], opacity=1, **properties)
+
+        write(
+            "ground",
+            square(-7, 53, 0.1, name="rock", fill="#00007f"),
+            square(-7, 53, 0.1, name="clay", fill="#0000ff"),
+            attribution="A survey",
+        )
+        line, point = "LineString", "MultiPoint"
+        drain, bank = [[-6.9999, 52.9999], [-6.999, 52.9999]], [[-7, 53], [-6.999, 53]]
+        write(
+            "marks",
+            _feature(
+                point,
+                [[-6.9995, 53.0001]],
+                name="a borehole",
+                fill="#ff0000",
+                stroke="#7f0000",
+                radius=9,
+            ),
+            _feature(point, [[-6.9996, 53]], name="a site", fill="#ff7f00", radius=8),
+            _feature(line, drain, name="a drain", stroke="#00ff00", width=8),
+            _feature(line, bank, name="an embankment", stroke="#ff00ff", width=16),
+            attribution="A walk",  # a line of credits, so the next adds no height
+        )
+        # the wide one sorts last, so only its size keeps it from being drawn
+        write("soil/county", square(-7, 53, 0.5, name="county", fill="#ffff00"))
+        write("soil/world", square(-7, 53, 5, name="world", fill="#00ffff"))
+        write("soil/south", square(140, -20, 1, name="south", fill="#7fff00"))
+        write("reef/far", square(140, -20, 1, name="reef", fill="#ffffff"))
+        (root / "broken.geojson").write_text("{}")
+        return root
+
+    @pytest.fixture
+    def browser(self, viewer_dir, tmp_path, layers):
+        """The viewer on three recordings: here, in another country, on no map."""
+        if not _BROWSER:
+            pytest.skip("no Chromium or Chrome on the path")
+        data = tmp_path / "data"
+        shutil.copytree(viewer_dir, data)
+        write_inventory(data / ".inventory")
+        _second_fibre(data)
+        tiles = ThreadingHTTPServer(("127.0.0.1", 0), _Tiles)
+        threading.Thread(target=tiles.serve_forever, daemon=True).start()
+        _Tiles.seen = []
+        config = browse_settings(str(data), str(tmp_path / "annotations"))
+        site = f"http://localhost:{tiles.server_port}/{{z}}/{{x}}/{{y}}.png"
+        config["map"] = {"layers": str(layers), "basemap_url": site}
+        with live(create_app(Settings.model_validate(config))) as address:
+            browser = Browser(f"{address}/viewer/")
+            try:
+                browser.address = address
+                browser.settle()
+                self._open(browser, VIEW_KEY)
+                yield browser
+                browser.js("1")
+            finally:
+                browser.close()
+                tiles.shutdown()
+                tiles.server_close()
+        missing = "Failed to load resource"  # the web map's tiles
+        assert not [x for x in browser.errors if missing not in x]
+
+    def _open(self, browser, key: str) -> None:
+        """Show a recording."""
+        browser.js(f"setGroup({json.dumps(key)}).then(() => true)")
+        browser.settle()
+
+    def _tick(self, browser, name: str) -> None:
+        """Tick a layer's box, and wait until it is drawn."""
+        browser.js(f"document.querySelector('[data-layer={name}]').click()")
+        browser.settle()
+
+    def _seen(self, browser, colour) -> int:
+        """Return how many pixels of the map have a colour."""
+        found = browser.js(f"{self.FIND}({colour})")
+        return found["n"] if found else 0
+
+    def _box(self, browser, name: str, of: str):
+        """Return a property of a layer's tick box."""
+        return browser.js(f"document.querySelector('[data-layer={name}]').{of}")
+
+    def _tip(self, browser, colour: list[int]) -> str:
+        """Return what the map says with the pointer on a colour."""
+        at = browser.js(f"{self.FIND}({colour})")
+        browser._mouse("mouseMoved", at["x"], at["y"])
+        browser.settle()
+        return browser.js("document.getElementById('mapTip').textContent")
+
+    def test_points_and_lines_lie_over_areas_ticked_after_them(self, browser):
+        """The order is by kind, so an area never hides what stands on it."""
+        self._tick(browser, "marks")
+        marks = ([255, 0, 0], [127, 0, 0], [0, 255, 0], [255, 0, 255])
+        before = [self._seen(browser, colour) for colour in marks]
+        assert before[0] > 150 and before[2] > 150  # a 9 px disc, an 8 px line
+        assert before[1] > 10  # the disc's outline
+        assert before[3] > 500  # along the fibre, on both its sides
+        self._tick(browser, "ground")
+        assert self._seen(browser, [0, 0, 255]) > 10_000
+        assert [self._seen(browser, colour) for colour in marks] == before
+
+    def test_a_point_on_the_fibre_lies_over_it(self, browser):
+        """A site at the fibre is not hidden by the fibre's own line."""
+        self._tick(browser, "marks")
+        assert self._seen(browser, [255, 127, 0]) > 120  # most of an 8 px disc
+
+    def test_the_layer_drawn_is_the_region_of_the_recording(self, browser):
+        """Of those the fibre lies in the smallest, again for each recording."""
+        assert self._box(browser, "reef", "disabled")
+        self._tick(browser, "soil")
+        assert self._seen(browser, [255, 255, 0]) > 10_000
+        assert not self._seen(browser, [0, 255, 255])
+        self._open(browser, FAR_KEY)
+        assert not self._box(browser, "reef", "disabled")
+        assert self._seen(browser, [127, 255, 0]) > 10_000
+        assert not self._seen(browser, [255, 255, 0])
+        self._open(browser, LOST_KEY)  # nowhere: no region is its own
+        assert self._box(browser, "soil", "disabled")
+        assert not self._box(browser, "ground", "disabled")
+        self._open(browser, VIEW_KEY)
+        assert self._seen(browser, [255, 255, 0]) > 10_000
+
+    def test_a_fibre_tied_by_channels_alone_is_drawn(self, browser):
+        """Its distances cannot be followed, but its line and the layers can."""
+        self._open(browser, FAR_KEY)
+        assert self._seen(browser, self.BLUE) > 100
+
+    def test_the_pointer_names_what_it_is_on(self, browser):
+        """A point and a line are named, and of areas the one on top."""
+        self._tick(browser, "marks")
+        self._tick(browser, "ground")
+        assert "marks: a borehole" in self._tip(browser, [255, 0, 0])
+        assert "marks: a drain" in self._tip(browser, [0, 255, 0])
+        assert "marks: an embankment" in self._tip(browser, [255, 0, 255])
+        assert "ground: clay" in self._tip(browser, [0, 0, 255])
+
+    def test_ticks_and_credits_are_there_after_a_reload(self, browser):
+        """The browser remembers the ticks; a layer drawn is credited."""
+        credit = "document.getElementById('mapCredit').textContent"
+        assert browser.js(credit) == ""
+        self._tick(browser, "ground")
+        browser.call("Page.reload")
+        time.sleep(0.5)
+        browser.settle()
+        assert self._box(browser, "ground", "checked")
+        self._open(browser, VIEW_KEY)
+        assert self._seen(browser, [0, 0, 255]) > 10_000
+        assert browser.js(credit) == "A survey"
+
+    def test_a_layer_which_fails_says_so_and_keeps_its_tick(self, browser):
+        """A fault may pass, so what the user chose is not forgotten."""
+        self._tick(browser, "broken")
+        label = "document.querySelector('[data-layer=broken]').parentNode"
+        assert browser.js(f"{label}.className") == "failed"
+        assert "broken" in browser.js("document.getElementById('toast').textContent")
+        assert self._box(browser, "broken", "checked")
+        assert browser.js("localStorage.getItem('dastor.map.layer.broken')") == "1"
+
+    def test_the_web_map_is_told_the_origin_and_no_more(self, browser):
+        """Sites refuse a page which names none; its address may hold a token."""
+        assert not _Tiles.seen
+        browser.js("document.getElementById('mapBase').click()")
+        browser.settle()
+        browser.js("new Promise(r => setTimeout(r, 300))")
+        assert set(_Tiles.seen) == {f"{browser.address}/"}
+
+    def test_the_arrow_hides_the_map_and_brings_it_back(self, browser):
+        """One arrow at a time, with the mouse or the keyboard."""
+        shown = "['mapPane', 'mapShut', 'mapOpen'].map(i => $(i).offsetWidth > 0)"
+        middle = (
+            "(r => [r.x + r.width / 2, r.y + r.height / 2])"
+            "($('{}').getBoundingClientRect())"
+        )
+        width = browser.js("cv.clientWidth")
+        assert browser.js(shown) == [True, True, False]
+        browser.click(*browser.js(middle.format("mapShut")))
+        browser.settle()
+        assert browser.js(shown) == [False, False, True]
+        assert browser.js("cv.clientWidth") > width
+        browser.click(*browser.js(middle.format("mapOpen")))
+        browser.settle()
+        assert browser.js(shown) == [True, True, False]
+        assert browser.js("cv.clientWidth") == width
+        browser.js("$('mapShut').focus(); $('mapShut').click()")
+        assert browser.js("document.activeElement.id") == "mapOpen"
+
+    def test_the_keyboard_ticks_a_box_and_leaves_it(self, browser):
+        """Space and Tab on the map's bar are the bar's, not the data's."""
+        browser.js("document.querySelector('[data-layer=ground]').focus()")
+        before = browser.js("S.view.x0")
+        event = {"key": " ", "code": "Space", "windowsVirtualKeyCode": 32}
+        browser.call("Input.dispatchKeyEvent", type="keyDown", text=" ", **event)
+        browser.call("Input.dispatchKeyEvent", type="keyUp", **event)
+        browser.settle()
+        assert self._box(browser, "ground", "checked")
+        assert browser.js("document.activeElement.dataset.layer") == "ground"
+        browser.key("Tab", 9)
+        assert browser.js("document.activeElement.dataset.layer") != "ground"
+        assert browser.js("S.view.x0") == before
+
+    def test_only_the_left_button_shows_a_place(self, browser):
+        """A right click on the fibre is left to the browser's menu."""
+        browser.js("S.view.ypp /= 4; redraw()")
+        browser.settle()
+        at = browser.js(f"{self.FIND}({self.BLUE})")
+        before = browser.js("S.view.y0")
+        browser.right_click(at["x"], at["y"])
+        browser.settle()
+        assert browser.js("S.view.y0") == before
+        browser.click(at["x"], at["y"])
+        browser.settle()
+        assert browser.js("S.view.y0") != before
+
+    def test_the_map_keeps_its_shape_when_the_note_unfolds(self, browser):
+        """The drawing follows the room left to it without another event."""
+        browser.js("$('mapNote').textContent = 'A long note. '.repeat(200)")
+        browser.js("$('mapNote').click()")
+        browser.settle()
+        sizes = browser.js("[mapCv.height / devicePixelRatio, mapCv.clientHeight]")
+        assert abs(sizes[0] - sizes[1]) <= 1

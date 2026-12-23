@@ -106,7 +106,7 @@ Optional. The viewer's map draws the fibre from the DASCore inventory in the dat
 
 | Key | Default | Meaning |
 |---|---|---|
-| `layers` | none | A directory of background layers drawn behind the fibre, such as geology or roads. Each `<name>.geojson` file in it is a layer; see below. |
+| `layers` | none | A directory of background layers drawn behind the fibre, such as geology or roads. Each `<name>.geojson` file in it is a layer, and so is each folder of them; see below. |
 | `basemap_url` | none | A web map's tile address, starting `https://` or `http://`, with `{z}`, `{x}` and `{y}` (and `{s}`, if the site has `a`, `b` and `c` hosts). With it the page offers a web map; see below. |
 | `basemap_url_dark` | none | The same, for the dark theme; it needs `basemap_url`. |
 | `basemap_attribution` | empty | The credit the tiles' terms ask for, shown on the map. |
@@ -115,9 +115,20 @@ A layers directory which does not exist, or a tile address the page could not us
 
 The inventory is read again whenever one of its files changes, and the layers directory is listed on every request, so an edit shows the next time the page is loaded.
 
-**Layers.** A layer is a GeoJSON file named `<name>.geojson`, lying in the directory itself, with coordinates in longitude and latitude (WGS 84). Polygons and lines are drawn; points are not. A feature may state `fill` and `stroke` colours and a `name` in its properties; a polygon's name is shown when the pointer is over it. The file may state a top-level `attribution`, shown as its credit. Hidden files, files over 30 MB and links to anything but a GeoJSON file in the directory are not layers. Layers are not data: everyone who can open the viewer can read them, whatever the rules say. They are drawn only for an inventory in longitude and latitude.
+**Layers.** A layer is a GeoJSON file named `<name>.geojson`, lying in the directory itself, with coordinates in longitude and latitude (WGS 84). Polygons, lines and points are drawn, polygons lowest, then lines, then the fibres, and points on top, whichever layer was ticked first. A feature may say how it looks in its `properties`:
 
-**The web map.** This is the one case in which the page loads anything from the internet. The config only offers it: each user turns it on for themselves by ticking its box, and the browser remembers the tick until it is cleared. While it is on, the tile site sees that browser's address and which places and zooms are looked at; it is not told the address of the dastor server.
+| Property | Default | Meaning |
+|---|---|---|
+| `name` | none | Shown when the pointer is over the feature, or within a few pixels of a line or point. |
+| `fill` | grey | The colour of a polygon or point, as CSS writes it. |
+| `stroke` | grey | The colour of a line; on a point, an outline, with none by default. |
+| `width` | 1.2 | A line's width in pixels, 0.5 to 20. |
+| `radius` | 3 | A point's radius in pixels, 0.5 to 20. |
+| `opacity` | 0.42 for a polygon, else 1 | From 0, unseen, to 1. |
+
+Many points which look alike are best given as one `MultiPoint`, which is smaller and draws faster. The file may state a top-level `attribution`, shown as its credit. A folder in the directory is one layer too, with a `.geojson` file in it for each region, such as `bedrock/north.geojson` and `bedrock/south.geojson`. The page has one box for it and draws the file the fibre on show lies in: of those whose extent holds the middle of the fibre, the smallest. Where none does, or the recording has no place on the map, the box is greyed out. A layer is drawn on its own side of the antimeridian only. The extent is the file's `bbox` if it states one and is otherwise worked out from its positions. Hidden files, files over 30 MB and links to anything but a GeoJSON file in the directory are not layers. Layers are not data: everyone who can open the viewer can read them, whatever the rules say. They are drawn only for an inventory in longitude and latitude.
+
+**The web map.** This is the one case in which the page loads anything from the internet. The config only offers it: each user turns it on for themselves by ticking its box, and the browser remembers the tick until it is cleared or `basemap_url` names another site. While it is on, the tile site sees that browser's address, which places and zooms are looked at, and the scheme, host and port the viewer was opened at (its origin, which OpenStreetMap and others require), but not the rest of the page's address.
 
 ## annotations
 
